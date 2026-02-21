@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "outDir": "../dist-electron-ts",
+    "types": ["node", "electron"]
+  },
+  "include": ["./**/*.ts", "../shared/**/*.ts"]
+}

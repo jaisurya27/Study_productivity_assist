@@ -1,0 +1,75 @@
+{
+  "name": "productive-assisted-study-tool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform Electron app for adaptive focus/study assistance",
+  "main": "dist-electron/main.js",
+  "author": "",
+  "license": "MIT",
+  "scripts": {
+    "dev": "npm-run-all -p dev:renderer dev:main dev:electron",
+    "dev:renderer": "vite --config renderer/vite.config.ts",
+    "dev:main": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --outdir=dist-electron --external:electron --external:better-sqlite3 --sourcemap --watch --tsconfig=electron/tsconfig.json",
+    "dev:electron": "wait-on http-get://127.0.0.1:5173 dist-electron/main.js && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 nodemon --watch dist-electron --ext js --exec \"electron dist-electron/main.js\"",
+    "build": "npm-run-all build:renderer build:main",
+    "build:renderer": "vite build --config renderer/vite.config.ts",
+    "build:main": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --outdir=dist-electron --external:electron --external:better-sqlite3 --minify --tsconfig=electron/tsconfig.json",
+    "start": "electron dist-electron/main.js",
+    "dist": "npm run build && electron-builder",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^0.10.18",
+    "better-sqlite3": "^11.7.0",
+    "electron-store": "^10.0.1",
+    "onnxruntime-web": "^1.21.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.25.0",
+    "nodemon": "^3.1.9",
+    "npm-run-all": "^4.1.5",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "wait-on": "^8.0.3"
+  },
+  "build": {
+    "appId": "com.jaisu.productiveassist",
+    "productName": "Productive Assisted Study Tool",
+    "files": [
+      "dist-electron/**/*",
+      "dist-renderer/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "assets"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility"
+    }
+  }
+}

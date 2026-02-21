@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "outDir": "../dist-shared",
+    "lib": ["ES2022", "DOM"]
+  },
+  "include": ["./**/*.ts"]
+}
