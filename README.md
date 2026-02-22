@@ -79,7 +79,8 @@ Restart the app after granting permissions.
 - Demo mode simulation
 
 ## Known Limitations
-- OCR is pluggable but currently fallback-only (heuristic mode).
+- OCR now runs on gaze-crop screenshots in the renderer and stores extracted text in `events.context_text`.
+- OCR uses Tesseract.js loaded from CDN at runtime; if unavailable (offline/network blocked), extraction falls back to heuristic/no-text.
 - MediaPipe model/wasm currently fetched from public CDN (fallback used if unavailable).
 - VAD is lightweight RMS-based in this MVP (not Silero yet).
 - Active window title for arbitrary desktop apps is limited by OS APIs and not guaranteed.

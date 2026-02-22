@@ -199,9 +199,10 @@ const maybeShowNotification = (action: MainAction) => {
   if (action.type === "show_nudge") {
     shell.beep();
     if (Notification.isSupported()) {
+      const message = (action.payload?.message as string) ?? "Focus";
       new Notification({
-        title: "Back on track?",
-        body: "Looks like attention drifted. Resume your focus sprint."
+        title: message,
+        body: "Head position suggests attention drift. Return to screen."
       }).show();
     }
   }
@@ -284,22 +285,36 @@ const registerIpc = () => {
     return action;
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_DESKTOP_SOURCE, async () => {
-    const sources = await desktopCapturer.getSources({
-      types: ["screen"],
-      thumbnailSize: { width: 0, height: 0 },
-      fetchWindowIcons: false
-    });
+  ipcMain.handle(IPC_CHANNELS.ACKNOWLEDGE_FOCUS, () => {
+    const action = sessionController.acknowledgeFocus();
+    broadcastAction(action);
+    return action;
+  });
 
-    const first = sources[0];
-    if (!first) {
+  ipcMain.handle(IPC_CHANNELS.GET_DESKTOP_SOURCE, async () => {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ["screen"],
+        thumbnailSize: { width: 0, height: 0 },
+        fetchWindowIcons: false
+      });
+
+      const first = sources[0];
+      if (!first) {
+        return null;
+      }
+
+      return {
+        id: first.id,
+        name: first.name
+      };
+    } catch (error) {
+      console.warn(
+        "desktop:get-source failed. Check OS screen recording permission for Electron.",
+        error
+      );
       return null;
     }
-
-    return {
-      id: first.id,
-      name: first.name
-    };
   });
 
   ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (_event, url: string) => {

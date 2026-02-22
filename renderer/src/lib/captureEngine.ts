@@ -1,3 +1,4 @@
+import { FIXED_ATTENTION_THRESHOLDS } from "@shared/constants";
 import type { AppSettings, FocusState, MetricsEvent, MicMetrics, ScreenMetrics, WebcamMetrics } from "@shared/types";
 import { AttentionAnalyzer } from "./attentionAnalyzer";
 import { MicAnalyzer } from "./micAnalyzer";
@@ -38,6 +39,9 @@ export class CaptureEngine {
   private lastInteractionTs = Date.now();
   private manualHelpRequested = false;
   private pendingAudioClipCapture = false;
+  private pendingWebcamSnapshotCapture = false;
+  private consecutiveHeadOffscreenSeconds = 0;
+  private autoHeadSnapshotArmed = true;
   private screenReady = false;
   private webcamReady = false;
   private micReady = false;
@@ -57,6 +61,8 @@ export class CaptureEngine {
     this.running = true;
     this.settings = settings;
     this.lastInteractionTs = Date.now();
+    this.consecutiveHeadOffscreenSeconds = 0;
+    this.autoHeadSnapshotArmed = true;
     this.attachInteractionListeners();
 
     await this.startPipelines(settings);
@@ -88,6 +94,9 @@ export class CaptureEngine {
     this.demoTick = 0;
     this.manualHelpRequested = false;
     this.pendingAudioClipCapture = false;
+    this.pendingWebcamSnapshotCapture = false;
+    this.consecutiveHeadOffscreenSeconds = 0;
+    this.autoHeadSnapshotArmed = true;
 
     this.detachInteractionListeners();
   }
@@ -110,6 +119,8 @@ export class CaptureEngine {
     this.screenReady = false;
     this.webcamReady = false;
     this.micReady = false;
+    this.consecutiveHeadOffscreenSeconds = 0;
+    this.autoHeadSnapshotArmed = true;
 
     await this.startPipelines(settings);
 
@@ -128,6 +139,14 @@ export class CaptureEngine {
 
   requestAudioClipCapture(): void {
     this.pendingAudioClipCapture = true;
+  }
+
+  requestWebcamSnapshotCapture(): void {
+    this.pendingWebcamSnapshotCapture = true;
+  }
+
+  getWebcamPreviewStream(): MediaStream | null {
+    return this.attention.getStream();
   }
 
   private async startPipelines(settings: AppSettings): Promise<void> {
@@ -178,22 +197,78 @@ export class CaptureEngine {
     const ts = Date.now();
     const interactionActive = ts - this.lastInteractionTs <= this.settings.sampleIntervalMs;
 
+    let webcam: WebcamMetrics = DEFAULT_WEBCAM;
+    if (this.settings.enableWebcam && this.webcamReady) {
+      webcam = this.attention.getLatest();
+      const gazeReliable =
+        webcam.gazeModelSource === "mediapipe_iris" &&
+        (webcam.gazeConfidence ?? 0) >= FIXED_ATTENTION_THRESHOLDS.gazeConfidenceMin;
+      const gazeAway = gazeReliable ? webcam.gazeAway : false;
+      const headOffscreenNow =
+        webcam.facePresent &&
+        (Math.abs(webcam.headYaw) > FIXED_ATTENTION_THRESHOLDS.gazeYawDegrees ||
+          Math.abs(webcam.headPitch) > FIXED_ATTENTION_THRESHOLDS.gazePitchDegrees ||
+          gazeAway);
+      const headDownNow =
+        webcam.facePresent &&
+        webcam.headPitch > FIXED_ATTENTION_THRESHOLDS.headDownPitchDegrees;
+      const distractionSignal = headOffscreenNow || headDownNow;
+
+      if (distractionSignal) {
+        this.consecutiveHeadOffscreenSeconds += this.settings.sampleIntervalMs / 1000;
+      } else {
+        this.consecutiveHeadOffscreenSeconds = 0;
+        this.autoHeadSnapshotArmed = true;
+      }
+
+      if (
+        distractionSignal &&
+        this.autoHeadSnapshotArmed &&
+        this.consecutiveHeadOffscreenSeconds >=
+          FIXED_ATTENTION_THRESHOLDS.webcamSnapshotLeadSeconds
+      ) {
+        this.pendingWebcamSnapshotCapture = true;
+        this.autoHeadSnapshotArmed = false;
+      }
+
+      if (this.pendingWebcamSnapshotCapture) {
+        const manualSnapshot = this.attention.captureSnapshotDataUrl();
+        if (manualSnapshot) {
+          webcam = {
+            ...webcam,
+            snapshotDataUrl: manualSnapshot
+          };
+        }
+        this.pendingWebcamSnapshotCapture = false;
+      }
+    }
+
     let screen: ScreenMetrics = DEFAULT_SCREEN;
     if (this.settings.enableScreenCapture && this.screenReady) {
+      const gazePointForCrop =
+        typeof webcam.gazeScreenX === "number" && typeof webcam.gazeScreenY === "number"
+          ? {
+              x: webcam.gazeScreenX,
+              y: webcam.gazeScreenY,
+              confidence: webcam.gazeConfidence
+            }
+          : {
+              x: 0.5,
+              y: 0.5,
+              confidence: 0
+            };
+
       try {
         screen = await this.screenCapture.sample(this.settings, {
           includeScreenshot: this.settings.saveScreenshotsOnTriggers,
-          forceContextExtraction: this.currentState === "STUCK" || this.manualHelpRequested
+          forceContextExtraction: this.currentState === "STUCK" || this.manualHelpRequested,
+          gazePoint: gazePointForCrop,
+          includeGazeCrop: true
         });
       } catch {
         this.screenReady = false;
         screen = DEFAULT_SCREEN;
       }
-    }
-
-    let webcam: WebcamMetrics = DEFAULT_WEBCAM;
-    if (this.settings.enableWebcam && this.webcamReady) {
-      webcam = this.attention.getLatest();
     }
 
     let mic: MicMetrics = DEFAULT_MIC;
@@ -214,6 +289,39 @@ export class CaptureEngine {
       manualHelpRequested: this.manualHelpRequested,
       demoMode: false
     };
+
+    console.log(
+      `[screen] ts=${new Date(ts).toISOString()} hash=${metrics.screen.screenHash} change=${metrics.screen.changeScore.toFixed(3)} stable=${metrics.screen.screenStableSeconds.toFixed(1)}s`
+    );
+
+    if (
+      typeof metrics.screen.gazePixelX === "number" &&
+      typeof metrics.screen.gazePixelY === "number"
+    ) {
+      console.log(
+        `[gaze] ts=${new Date(ts).toISOString()} source=${metrics.webcam.gazeModelSource ?? "none"} screen=(${metrics.screen.gazePixelX},${metrics.screen.gazePixelY}) norm=(${(metrics.screen.gazeScreenX ?? 0).toFixed(3)},${(metrics.screen.gazeScreenY ?? 0).toFixed(3)}) iris=(${(metrics.webcam.irisCenterX ?? -1).toFixed(3)},${(metrics.webcam.irisCenterY ?? -1).toFixed(3)}) conf=${(metrics.screen.gazeConfidence ?? 0).toFixed(2)}`
+      );
+    } else if (
+      typeof metrics.webcam.gazeScreenX === "number" &&
+      typeof metrics.webcam.gazeScreenY === "number"
+    ) {
+      console.log(
+        `[gaze] ts=${new Date(ts).toISOString()} source=${metrics.webcam.gazeModelSource ?? "none"} webcam-norm=(${metrics.webcam.gazeScreenX.toFixed(3)},${metrics.webcam.gazeScreenY.toFixed(3)}) iris=(${(metrics.webcam.irisCenterX ?? -1).toFixed(3)},${(metrics.webcam.irisCenterY ?? -1).toFixed(3)}) conf=${(metrics.webcam.gazeConfidence ?? 0).toFixed(2)} screen-capture-unavailable`
+      );
+    } else {
+      console.log(`[gaze] ts=${new Date(ts).toISOString()} unavailable`);
+    }
+
+    if (metrics.screen.ocrText) {
+      console.log(
+        `[ocr] ts=${new Date(ts).toISOString()} text="${metrics.screen.ocrText.slice(0, 140)}"`
+      );
+    } else if (metrics.screen.ocrStatus && metrics.screen.ocrStatus !== "ready") {
+      const suffix = metrics.screen.ocrError ? ` error=${metrics.screen.ocrError}` : "";
+      console.log(
+        `[ocr] ts=${new Date(ts).toISOString()} status=${metrics.screen.ocrStatus}${suffix}`
+      );
+    }
 
     this.onMetrics(metrics);
     this.manualHelpRequested = false;
@@ -253,6 +361,9 @@ export class CaptureEngine {
         headPitch: inDistractedPhase ? 26 : 6,
         gazeCentered: !inDistractedPhase,
         gazeAway: inDistractedPhase,
+        gazeScreenX: inDistractedPhase ? 0.82 : 0.52,
+        gazeScreenY: inDistractedPhase ? 0.25 : 0.5,
+        gazeConfidence: 0.8,
         blinkRate: 12
       },
       mic: {

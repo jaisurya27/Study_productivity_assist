@@ -32,6 +32,15 @@ export interface ScreenMetrics {
   changeScore: number;
   screenStableSeconds: number;
   screenshotDataUrl?: string;
+  gazeCropDataUrl?: string;
+  ocrText?: string;
+  ocrStatus?: "disabled" | "loading" | "ready" | "no_text" | "error";
+  ocrError?: string;
+  gazePixelX?: number;
+  gazePixelY?: number;
+  gazeScreenX?: number;
+  gazeScreenY?: number;
+  gazeConfidence?: number;
   windowTitle?: string;
   contextText?: string;
   pageChanged: boolean;
@@ -43,6 +52,13 @@ export interface WebcamMetrics {
   headPitch: number;
   gazeCentered: boolean;
   gazeAway: boolean;
+  gazeScreenX?: number;
+  gazeScreenY?: number;
+  gazeConfidence?: number;
+  gazeModelSource?: "mediapipe_iris" | "head_pose_fallback" | "face_detector_fallback" | "none";
+  irisCenterX?: number;
+  irisCenterY?: number;
+  snapshotDataUrl?: string;
   blinkRate?: number;
 }
 
@@ -131,6 +147,9 @@ export interface StateSnapshot {
   currentState: FocusState;
   faceMissingSeconds: number;
   gazeAwaySeconds: number;
+  consecutiveGazeAwaySeconds: number;
+  headOffscreenSeconds: number;
+  consecutiveHeadOffscreenSeconds: number;
   headDownSeconds: number;
   screenStableSeconds: number;
   interactionIdleSeconds: number;
@@ -201,6 +220,7 @@ export interface StudyApi {
   getDesktopSource: () => Promise<DesktopSource | null>;
   sendMetricsEvent: (metrics: MetricsEvent) => void;
   requestHelp: () => Promise<MainAction>;
+  acknowledgeFocus: () => Promise<MainAction>;
   getReport: (sessionId?: number) => Promise<ReportData | null>;
   getHistory: (limit?: number) => Promise<SessionRecord[]>;
   createFlashcard: (input: FlashcardInput) => Promise<number>;

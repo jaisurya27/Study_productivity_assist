@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type {
   AppSettings,
@@ -11,6 +12,7 @@ import type {
   SessionRecord,
   SessionStatus
 } from "@shared/types";
+import { FIXED_ATTENTION_THRESHOLDS } from "@shared/constants";
 import { generateAssistSuggestion, makeFlashcardFromText } from "./assist";
 import { StudyDatabase } from "./db";
 import { SettingsStore } from "./settings-store";
@@ -30,6 +32,12 @@ export class SessionController {
   private lastNudgeTs = 0;
   private lastAssistTs = 0;
   private manualAssistRequested = false;
+  private loggedGazeCropFolder = false;
+  private loggedCaptureFolders = new Set<string>();
+  private lastMetrics: MetricsEvent | null = null;
+  private loggedOcrFilePath = false;
+  private ocrLogPath: string | null = null;
+  private ocrTickCount = 0;
 
   constructor(
     private readonly db: StudyDatabase,
@@ -59,6 +67,14 @@ export class SessionController {
     this.currentSegmentType = "FOCUSED";
     this.currentSegmentStartTs = startTs;
     this.manualAssistRequested = false;
+    this.loggedGazeCropFolder = false;
+    this.loggedCaptureFolders.clear();
+    this.lastMetrics = null;
+    this.lastNudgeTs = 0;
+    this.lastAssistTs = 0;
+    this.loggedOcrFilePath = false;
+    this.ocrTickCount = 0;
+    this.prepareOcrLogFile(sessionId, startTs);
     this.machine.reset(startTs);
 
     return this.getStatus();
@@ -81,6 +97,7 @@ export class SessionController {
     this.currentSegmentType = null;
     this.currentSegmentStartTs = null;
     this.manualAssistRequested = false;
+    this.lastMetrics = null;
     this.machine.reset(now);
 
     return {
@@ -123,6 +140,8 @@ export class SessionController {
   }
 
   processMetrics(metrics: MetricsEvent): MetricsProcessingResult {
+    this.lastMetrics = metrics;
+
     if (!this.activeSessionId) {
       return {
         state: this.machine.getCurrentState(),
@@ -155,23 +174,40 @@ export class SessionController {
       this.closeCurrentSegment(metrics.ts, transition.reasons);
       this.currentSegmentType = transition.state;
       this.currentSegmentStartTs = metrics.ts;
+
+      if (transition.state === "FOCUSED") {
+        this.lastNudgeTs = 0;
+      }
     }
 
     const triggeredActionTypes: string[] = [];
     const now = metrics.ts;
+    const nudgeReasonSet = new Set(transition.reasons);
+    const nudgeByHeadOrPose =
+      nudgeReasonSet.has("head_offscreen_3s") ||
+      nudgeReasonSet.has("head_down") ||
+      nudgeReasonSet.has("gaze_away");
+    const nudgeByFaceMissing = nudgeReasonSet.has("face_missing");
+    const headOffscreenAlert =
+      transition.snapshot.consecutiveHeadOffscreenSeconds >=
+      FIXED_ATTENTION_THRESHOLDS.headOffscreenSeconds;
+    const inStartupGrace =
+      this.startedAt !== null ? now - this.startedAt < 8000 : false;
+    const shouldNudgeSignal = headOffscreenAlert || nudgeByHeadOrPose || nudgeByFaceMissing;
 
     if (
-      transition.state === "DISTRACTED" &&
+      shouldNudgeSignal &&
       settings.enableNudges &&
+      !inStartupGrace &&
       now - this.lastNudgeTs >= settings.nudgeCooldownMs
     ) {
       this.lastNudgeTs = now;
       const nudgeAction: MainAction = {
         type: "show_nudge",
         state: transition.state,
-        reason: transition.reasons.join(",") || "distracted",
+        reason: headOffscreenAlert ? "head_offscreen_3s" : transition.reasons.join(",") || "distracted",
         payload: {
-          message: "Back on track?",
+          message: "Focus",
           snoozeSeconds: 60
         }
       };
@@ -201,9 +237,12 @@ export class SessionController {
     }
 
     let screenshotPathOptional: string | undefined;
-    if (
+    const shouldSaveTriggerScreenshot =
       settings.saveScreenshotsOnTriggers &&
-      triggeredActionTypes.length > 0 &&
+      triggeredActionTypes.includes("show_assist_popup") &&
+      Boolean(metrics.screen.screenshotDataUrl);
+    if (
+      shouldSaveTriggerScreenshot &&
       metrics.screen.screenshotDataUrl
     ) {
       screenshotPathOptional = this.saveDataUrl(
@@ -226,12 +265,46 @@ export class SessionController {
       );
     }
 
+    let webcamDistractedPath: string | undefined;
+    const headOffscreenPreAlertWindow =
+      transition.snapshot.consecutiveHeadOffscreenSeconds >=
+      FIXED_ATTENTION_THRESHOLDS.webcamSnapshotLeadSeconds;
+    if (
+      metrics.webcam.snapshotDataUrl &&
+      (transition.state === "DISTRACTED" ||
+        headOffscreenAlert ||
+        headOffscreenPreAlertWindow)
+    ) {
+      webcamDistractedPath = this.saveDataUrl(
+        metrics.webcam.snapshotDataUrl,
+        "webcam-distracted",
+        `${metrics.ts}-distracted-webcam`
+      );
+    }
+
+    let gazeCropTempPath: string | undefined;
+    if (metrics.screen.gazeCropDataUrl) {
+      gazeCropTempPath = this.saveTempDataUrl(
+        metrics.screen.gazeCropDataUrl,
+        "gaze-crops",
+        `${metrics.ts}-gaze-crop`
+      );
+    }
+
     const uiActionJson =
-      triggeredActionTypes.length > 0 || audioClipPath
+      triggeredActionTypes.length > 0 || audioClipPath || gazeCropTempPath || webcamDistractedPath
         ? JSON.stringify({
             actions: triggeredActionTypes,
             reasons: transition.reasons,
-            audioClipPath
+            audioClipPath,
+            webcamDistractedPath,
+            gazeCropTempPath,
+            gazePixelX: metrics.screen.gazePixelX,
+            gazePixelY: metrics.screen.gazePixelY,
+            gazeScreenX: metrics.screen.gazeScreenX,
+            gazeScreenY: metrics.screen.gazeScreenY,
+            gazeConfidence: metrics.screen.gazeConfidence,
+            ocrText: metrics.screen.ocrText
           })
         : undefined;
 
@@ -251,9 +324,69 @@ export class SessionController {
       uiActionJson
     });
 
+    this.appendOcrLog(metrics);
+
+    if (
+      typeof metrics.webcam.gazeScreenX === "number" &&
+      typeof metrics.webcam.gazeScreenY === "number"
+    ) {
+      console.log(
+        `[gaze-webcam] source=${metrics.webcam.gazeModelSource ?? "none"} norm=(${metrics.webcam.gazeScreenX.toFixed(3)},${metrics.webcam.gazeScreenY.toFixed(3)}) iris=(${(metrics.webcam.irisCenterX ?? -1).toFixed(3)},${(metrics.webcam.irisCenterY ?? -1).toFixed(3)}) conf=${(metrics.webcam.gazeConfidence ?? 0).toFixed(2)}`
+      );
+    } else {
+      console.log("[gaze-webcam] source=none unavailable");
+    }
+
     return {
       state: transition.state,
       actions
+    };
+  }
+
+  acknowledgeFocus(): MainAction {
+    if (!this.activeSessionId || !this.startedAt || !this.lastMetrics) {
+      return {
+        type: "update_state",
+        state: this.machine.getCurrentState(),
+        payload: {
+          running: Boolean(this.activeSessionId),
+          sessionId: this.activeSessionId
+        }
+      };
+    }
+
+    const headAligned = this.machine.isHeadCentered(this.lastMetrics);
+
+    if (!headAligned) {
+      return {
+        type: "show_nudge",
+        state: this.machine.getCurrentState(),
+        reason: "head_not_centered",
+        payload: {
+          message: "Focus"
+        }
+      };
+    }
+
+    const now = Date.now();
+    const snapshot = this.machine.forceFocused(now);
+    this.lastNudgeTs = 0;
+
+    if (this.currentSegmentType && this.currentSegmentType !== "FOCUSED") {
+      this.closeCurrentSegment(now, ["focus_ack"]);
+      this.currentSegmentType = "FOCUSED";
+      this.currentSegmentStartTs = now;
+    }
+
+    return {
+      type: "update_state",
+      state: "FOCUSED",
+      reason: "focus_ack",
+      payload: {
+        running: true,
+        sessionId: this.activeSessionId,
+        snapshot
+      }
     };
   }
 
@@ -345,10 +478,122 @@ export class SessionController {
     );
     fs.mkdirSync(folder, { recursive: true });
 
+    if (!this.loggedCaptureFolders.has(subDir)) {
+      this.loggedCaptureFolders.add(subDir);
+      console.log(`[captures] writing ${subDir} files to ${folder}`);
+    }
+
     const filename = `${baseName}.${ext}`;
     const fullPath = path.join(folder, filename);
     fs.writeFileSync(fullPath, Buffer.from(payload, "base64"));
 
+    if (subDir === "screenshots") {
+      console.log(`[captures] saved trigger screenshot ${fullPath}`);
+    }
+    if (subDir === "webcam-distracted") {
+      console.log(`[captures] saved distracted webcam image ${fullPath}`);
+    }
+
     return fullPath;
+  }
+
+  private saveTempDataUrl(dataUrl: string, subDir: string, baseName: string): string | undefined {
+    const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+    if (!match || !this.activeSessionId) {
+      return undefined;
+    }
+
+    const mime = match[1];
+    const payload = match[2];
+    const ext = mime.includes("png")
+      ? "png"
+      : mime.includes("jpeg") || mime.includes("jpg")
+        ? "jpg"
+        : mime.includes("webm")
+          ? "webm"
+          : "bin";
+
+    const folder = path.join(
+      os.tmpdir(),
+      "productive-study-tool-dev",
+      `session-${this.activeSessionId}`,
+      subDir
+    );
+    fs.mkdirSync(folder, { recursive: true });
+
+    if (!this.loggedGazeCropFolder && subDir === "gaze-crops") {
+      this.loggedGazeCropFolder = true;
+      console.log(`[gaze-crops] writing development crops to ${folder}`);
+    }
+
+    const filename = `${baseName}.${ext}`;
+    const fullPath = path.join(folder, filename);
+    fs.writeFileSync(fullPath, Buffer.from(payload, "base64"));
+    if (subDir === "gaze-crops") {
+      console.log(`[gaze-crops] saved ${fullPath}`);
+    }
+
+    return fullPath;
+  }
+
+  private appendOcrLog(metrics: MetricsEvent): void {
+    if (!this.activeSessionId) {
+      return;
+    }
+
+    try {
+      const logPath =
+        this.ocrLogPath ?? path.join(path.resolve(process.cwd(), "logs"), "ocr.log");
+      if (!this.loggedOcrFilePath) {
+        this.loggedOcrFilePath = true;
+        console.log(`[ocr-log] writing OCR text logs to ${logPath}`);
+      }
+
+      const ocrText = metrics.screen.ocrText?.trim() ?? null;
+      const line = JSON.stringify({
+        ts: metrics.ts,
+        isoTs: new Date(metrics.ts).toISOString(),
+        sessionId: this.activeSessionId,
+        screenHash: metrics.screen.screenHash,
+        gazePixelX: metrics.screen.gazePixelX ?? null,
+        gazePixelY: metrics.screen.gazePixelY ?? null,
+        ocrStatus: metrics.screen.ocrStatus ?? null,
+        ocrError: metrics.screen.ocrError ?? null,
+        hasOcrText: Boolean(ocrText),
+        ocrText
+      });
+      fs.appendFileSync(logPath, `${line}\n`, "utf8");
+
+      this.ocrTickCount += 1;
+      if (ocrText) {
+        console.log(`[ocr] ${ocrText.slice(0, 120)}`);
+      } else if (this.ocrTickCount % 5 === 0) {
+        console.log("[ocr] no text extracted yet");
+      }
+    } catch (error) {
+      console.warn("[ocr-log] failed to append OCR log", error);
+    }
+  }
+
+  private prepareOcrLogFile(sessionId: number, startTs: number): void {
+    try {
+      const logsDir = path.resolve(process.cwd(), "logs");
+      fs.mkdirSync(logsDir, { recursive: true });
+      this.ocrLogPath = path.join(logsDir, "ocr.log");
+
+      const sessionStartLine = JSON.stringify({
+        ts: startTs,
+        isoTs: new Date(startTs).toISOString(),
+        sessionId,
+        event: "session_start"
+      });
+      fs.appendFileSync(this.ocrLogPath, `${sessionStartLine}\n`, "utf8");
+      if (!this.loggedOcrFilePath) {
+        this.loggedOcrFilePath = true;
+        console.log(`[ocr-log] writing OCR text logs to ${this.ocrLogPath}`);
+      }
+    } catch (error) {
+      console.warn("[ocr-log] failed to initialize OCR log file", error);
+    }
   }
 }

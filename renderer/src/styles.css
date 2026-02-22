@@ -175,6 +175,40 @@ code {
   text-align: left;
 }
 
+.webcam-panel {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.webcam-stage {
+  position: relative;
+  width: 100%;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  border: 1px solid var(--panel-border);
+  background: rgba(31, 42, 31, 0.12);
+  aspect-ratio: 16 / 10;
+}
+
+.webcam-preview {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.iris-dot {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(226, 71, 66, 0.85);
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px rgba(21, 34, 24, 0.35);
+  pointer-events: none;
+}
+
 .settings-grid .grid-two {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -286,6 +320,37 @@ code {
   background: rgba(31, 42, 31, 0.86);
   color: #f7fbf5;
   z-index: 20;
+}
+
+.focus-prompt-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(18, 24, 19, 0.32);
+  display: grid;
+  place-items: center;
+  z-index: 26;
+}
+
+.focus-prompt-card {
+  width: min(360px, 92vw);
+  padding: 1rem;
+  background: rgba(239, 245, 231, 0.98);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.9rem;
+  box-shadow: var(--shadow);
+}
+
+.focus-prompt-card h3 {
+  margin: 0 0 0.45rem;
+}
+
+.focus-prompt-card p {
+  margin: 0 0 0.75rem;
+}
+
+.focus-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .nudge-toast {

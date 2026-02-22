@@ -13,6 +13,7 @@ const api: StudyApi = {
     ipcRenderer.send(IPC_CHANNELS.METRICS_EVENT, metrics);
   },
   requestHelp: () => ipcRenderer.invoke(IPC_CHANNELS.REQUEST_HELP),
+  acknowledgeFocus: () => ipcRenderer.invoke(IPC_CHANNELS.ACKNOWLEDGE_FOCUS),
   getReport: (sessionId?: number) => ipcRenderer.invoke(IPC_CHANNELS.GET_REPORT, sessionId),
   getHistory: (limit = 20) => ipcRenderer.invoke(IPC_CHANNELS.GET_HISTORY, limit),
   createFlashcard: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATE_FLASHCARD, input),

@@ -1,3 +1,4 @@
+import { FIXED_ATTENTION_THRESHOLDS } from "@shared/constants";
 import type { AppSettings, FocusState, MetricsEvent, StateSnapshot } from "@shared/types";
 
 interface SampleEntry {
@@ -5,6 +6,7 @@ interface SampleEntry {
   durationSeconds: number;
   faceMissing: boolean;
   gazeAway: boolean;
+  headOffscreen: boolean;
   headDown: boolean;
 }
 
@@ -23,6 +25,10 @@ export class FocusStateMachine {
   private currentState: FocusState = "FOCUSED";
   private stableScreenSeconds = 0;
   private interactionIdleSeconds = 0;
+  private consecutiveFaceMissingSeconds = 0;
+  private consecutiveGazeAwaySeconds = 0;
+  private consecutiveHeadOffscreenSeconds = 0;
+  private consecutiveHeadDownSeconds = 0;
   private lastStateChangeTs = Date.now();
 
   reset(ts = Date.now()): void {
@@ -31,11 +37,68 @@ export class FocusStateMachine {
     this.currentState = "FOCUSED";
     this.stableScreenSeconds = 0;
     this.interactionIdleSeconds = 0;
+    this.consecutiveFaceMissingSeconds = 0;
+    this.consecutiveGazeAwaySeconds = 0;
+    this.consecutiveHeadOffscreenSeconds = 0;
+    this.consecutiveHeadDownSeconds = 0;
     this.lastStateChangeTs = ts;
   }
 
   getCurrentState(): FocusState {
     return this.currentState;
+  }
+
+  isHeadCentered(metrics: MetricsEvent): boolean {
+    if (!metrics.webcam.facePresent) {
+      return false;
+    }
+
+    const gazeReliable =
+      metrics.webcam.gazeModelSource === "mediapipe_iris" &&
+      (metrics.webcam.gazeConfidence ?? 0) >= FIXED_ATTENTION_THRESHOLDS.gazeConfidenceMin;
+    const gazeCentered = !gazeReliable || metrics.webcam.gazeCentered;
+    const yawAligned =
+      Math.abs(metrics.webcam.headYaw) <= FIXED_ATTENTION_THRESHOLDS.gazeYawDegrees;
+    const pitchAligned =
+      Math.abs(metrics.webcam.headPitch) <= FIXED_ATTENTION_THRESHOLDS.gazePitchDegrees;
+    const notLookingDown =
+      metrics.webcam.headPitch <= FIXED_ATTENTION_THRESHOLDS.headDownPitchDegrees;
+
+    return yawAligned && pitchAligned && notLookingDown && gazeCentered;
+  }
+
+  forceFocused(ts = Date.now()): StateSnapshot {
+    this.samples = [];
+    this.stableScreenSeconds = 0;
+    this.interactionIdleSeconds = 0;
+    this.consecutiveFaceMissingSeconds = 0;
+    this.consecutiveGazeAwaySeconds = 0;
+    this.consecutiveHeadOffscreenSeconds = 0;
+    this.consecutiveHeadDownSeconds = 0;
+    this.lastTs = ts;
+    this.currentState = "FOCUSED";
+    this.lastStateChangeTs = ts;
+    return this.getSnapshot();
+  }
+
+  getSnapshot(): StateSnapshot {
+    const faceMissingSeconds = this.sumBy((sample) => sample.faceMissing);
+    const gazeAwaySeconds = this.sumBy((sample) => sample.gazeAway);
+    const headOffscreenSeconds = this.sumBy((sample) => sample.headOffscreen);
+    const headDownSeconds = this.sumBy((sample) => sample.headDown);
+
+    return {
+      currentState: this.currentState,
+      faceMissingSeconds,
+      gazeAwaySeconds,
+      consecutiveGazeAwaySeconds: this.consecutiveGazeAwaySeconds,
+      headOffscreenSeconds,
+      consecutiveHeadOffscreenSeconds: this.consecutiveHeadOffscreenSeconds,
+      headDownSeconds,
+      screenStableSeconds: this.stableScreenSeconds,
+      interactionIdleSeconds: this.interactionIdleSeconds,
+      lastStateChangeTs: this.lastStateChangeTs
+    };
   }
 
   ingest(metrics: MetricsEvent, settings: AppSettings): StateTransitionResult {
@@ -44,14 +107,25 @@ export class FocusStateMachine {
     this.lastTs = ts;
 
     const faceMissing = !metrics.webcam.facePresent;
-    const gazeAway = metrics.webcam.gazeAway;
-    const headDown = metrics.webcam.headPitch > settings.thresholds.gazePitchDegrees;
+    const gazeReliable =
+      metrics.webcam.gazeModelSource === "mediapipe_iris" &&
+      (metrics.webcam.gazeConfidence ?? 0) >= FIXED_ATTENTION_THRESHOLDS.gazeConfidenceMin;
+    const gazeAway = gazeReliable ? metrics.webcam.gazeAway : false;
+    const headOffscreen =
+      metrics.webcam.facePresent &&
+      (Math.abs(metrics.webcam.headYaw) > FIXED_ATTENTION_THRESHOLDS.gazeYawDegrees ||
+        Math.abs(metrics.webcam.headPitch) > FIXED_ATTENTION_THRESHOLDS.gazePitchDegrees ||
+        gazeAway);
+    const headDown =
+      metrics.webcam.facePresent &&
+      metrics.webcam.headPitch > FIXED_ATTENTION_THRESHOLDS.headDownPitchDegrees;
 
     this.samples.push({
       ts,
       durationSeconds: dtSeconds,
       faceMissing,
       gazeAway,
+      headOffscreen,
       headDown
     });
 
@@ -60,7 +134,32 @@ export class FocusStateMachine {
 
     const faceMissingSeconds = this.sumBy((sample) => sample.faceMissing);
     const gazeAwaySeconds = this.sumBy((sample) => sample.gazeAway);
+    const headOffscreenSeconds = this.sumBy((sample) => sample.headOffscreen);
     const headDownSeconds = this.sumBy((sample) => sample.headDown);
+
+    if (faceMissing) {
+      this.consecutiveFaceMissingSeconds += dtSeconds;
+    } else {
+      this.consecutiveFaceMissingSeconds = 0;
+    }
+
+    if (gazeAway && metrics.webcam.facePresent) {
+      this.consecutiveGazeAwaySeconds += dtSeconds;
+    } else {
+      this.consecutiveGazeAwaySeconds = 0;
+    }
+
+    if (headOffscreen) {
+      this.consecutiveHeadOffscreenSeconds += dtSeconds;
+    } else {
+      this.consecutiveHeadOffscreenSeconds = 0;
+    }
+
+    if (headDown) {
+      this.consecutiveHeadDownSeconds += dtSeconds;
+    } else {
+      this.consecutiveHeadDownSeconds = 0;
+    }
 
     const screenAvailable =
       metrics.screen.screenHash !== "screen-disabled" && metrics.screen.screenHash !== "no-screen";
@@ -85,9 +184,10 @@ export class FocusStateMachine {
       metrics.webcam.facePresent;
 
     const isDistracted =
-      faceMissingSeconds > settings.thresholds.faceMissingSeconds ||
-      gazeAwaySeconds > settings.thresholds.gazeAwaySeconds ||
-      headDownSeconds > settings.thresholds.headDownSeconds;
+      this.consecutiveFaceMissingSeconds >= FIXED_ATTENTION_THRESHOLDS.faceMissingSeconds ||
+      this.consecutiveGazeAwaySeconds >= FIXED_ATTENTION_THRESHOLDS.gazeAwaySeconds ||
+      this.consecutiveHeadOffscreenSeconds >= FIXED_ATTENTION_THRESHOLDS.headOffscreenSeconds ||
+      this.consecutiveHeadDownSeconds >= FIXED_ATTENTION_THRESHOLDS.headDownSeconds;
 
     let nextState: FocusState = "FOCUSED";
 
@@ -96,13 +196,18 @@ export class FocusStateMachine {
       reasons.push("stable_screen", "low_interaction");
     } else if (isDistracted) {
       nextState = "DISTRACTED";
-      if (faceMissingSeconds > settings.thresholds.faceMissingSeconds) {
+      if (this.consecutiveFaceMissingSeconds >= FIXED_ATTENTION_THRESHOLDS.faceMissingSeconds) {
         reasons.push("face_missing");
       }
-      if (gazeAwaySeconds > settings.thresholds.gazeAwaySeconds) {
+      if (this.consecutiveGazeAwaySeconds >= FIXED_ATTENTION_THRESHOLDS.gazeAwaySeconds) {
         reasons.push("gaze_away");
       }
-      if (headDownSeconds > settings.thresholds.headDownSeconds) {
+      if (
+        this.consecutiveHeadOffscreenSeconds >= FIXED_ATTENTION_THRESHOLDS.headOffscreenSeconds
+      ) {
+        reasons.push("head_offscreen_3s");
+      }
+      if (this.consecutiveHeadDownSeconds >= FIXED_ATTENTION_THRESHOLDS.headDownSeconds) {
         reasons.push("head_down");
       }
     }
@@ -113,15 +218,7 @@ export class FocusStateMachine {
       this.lastStateChangeTs = ts;
     }
 
-    const snapshot: StateSnapshot = {
-      currentState: this.currentState,
-      faceMissingSeconds,
-      gazeAwaySeconds,
-      headDownSeconds,
-      screenStableSeconds: this.stableScreenSeconds,
-      interactionIdleSeconds: this.interactionIdleSeconds,
-      lastStateChangeTs: this.lastStateChangeTs
-    };
+    const snapshot = this.getSnapshot();
 
     return {
       state: nextState,

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { FIXED_ATTENTION_THRESHOLDS } from "@shared/constants";
 import type { AppSettings } from "@shared/types";
 
 interface SettingsViewProps {
@@ -154,41 +155,22 @@ export const SettingsView = ({ settings, onSave }: SettingsViewProps) => {
         </label>
       </div>
 
-      <h4>Thresholds</h4>
+      <h4>Attention Detection (Fixed)</h4>
+      <p className="small-note">
+        Face missing: {FIXED_ATTENTION_THRESHOLDS.faceMissingSeconds}s · gaze away:{" "}
+        {FIXED_ATTENTION_THRESHOLDS.gazeAwaySeconds}s · head offscreen:{" "}
+        {FIXED_ATTENTION_THRESHOLDS.headOffscreenSeconds}s · head down:{" "}
+        {FIXED_ATTENTION_THRESHOLDS.headDownSeconds}s
+      </p>
+      <p className="small-note">
+        Yaw: {FIXED_ATTENTION_THRESHOLDS.gazeYawDegrees}° · pitch:{" "}
+        {FIXED_ATTENTION_THRESHOLDS.gazePitchDegrees}° · down pitch:{" "}
+        {FIXED_ATTENTION_THRESHOLDS.headDownPitchDegrees}° · snapshot lead:{" "}
+        {FIXED_ATTENTION_THRESHOLDS.webcamSnapshotLeadSeconds}s
+      </p>
+
+      <h4>STUCK / Context Thresholds</h4>
       <div className="grid-two numeric-grid">
-        <label>
-          Face missing seconds
-          <input
-            type="number"
-            min={1}
-            max={20}
-            value={draft.thresholds.faceMissingSeconds}
-            onChange={(event) => updateThreshold("faceMissingSeconds", Number(event.target.value))}
-          />
-        </label>
-
-        <label>
-          Gaze away seconds
-          <input
-            type="number"
-            min={1}
-            max={20}
-            value={draft.thresholds.gazeAwaySeconds}
-            onChange={(event) => updateThreshold("gazeAwaySeconds", Number(event.target.value))}
-          />
-        </label>
-
-        <label>
-          Head down seconds
-          <input
-            type="number"
-            min={1}
-            max={20}
-            value={draft.thresholds.headDownSeconds}
-            onChange={(event) => updateThreshold("headDownSeconds", Number(event.target.value))}
-          />
-        </label>
-
         <label>
           STUCK stable screen seconds
           <input
@@ -208,28 +190,6 @@ export const SettingsView = ({ settings, onSave }: SettingsViewProps) => {
             max={120}
             value={draft.thresholds.stuckMaxInteractionIdleSeconds}
             onChange={(event) => updateThreshold("stuckMaxInteractionIdleSeconds", Number(event.target.value))}
-          />
-        </label>
-
-        <label>
-          Yaw threshold
-          <input
-            type="number"
-            min={5}
-            max={45}
-            value={draft.thresholds.gazeYawDegrees}
-            onChange={(event) => updateThreshold("gazeYawDegrees", Number(event.target.value))}
-          />
-        </label>
-
-        <label>
-          Pitch threshold
-          <input
-            type="number"
-            min={5}
-            max={45}
-            value={draft.thresholds.gazePitchDegrees}
-            onChange={(event) => updateThreshold("gazePitchDegrees", Number(event.target.value))}
           />
         </label>
 

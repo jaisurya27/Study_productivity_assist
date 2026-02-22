@@ -4,6 +4,12 @@ import { createContextExtractor } from "./contextExtractor";
 interface SampleOptions {
   includeScreenshot: boolean;
   forceContextExtraction: boolean;
+  gazePoint?: {
+    x: number;
+    y: number;
+    confidence?: number;
+  };
+  includeGazeCrop?: boolean;
 }
 
 const computeDHash = (canvas: HTMLCanvasElement): string => {
@@ -54,13 +60,20 @@ const normalizedHammingDistance = (a: string, b: string): number => {
   return diff / a.length;
 };
 
+const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
+const SCREEN_GAZE_X_BIAS = -0.1;
+const SCREEN_GAZE_Y_BIAS = 0.05;
+const GAZE_CROP_WIDTH = 1320;
+const GAZE_CROP_HEIGHT = 820;
+
 export class ScreenCaptureService {
   private stream: MediaStream | null = null;
   private video: HTMLVideoElement;
   private canvas: HTMLCanvasElement;
-  private contextExtractor = createContextExtractor();
+  private ocrExtractor = createContextExtractor();
   private previousHash: string | null = null;
   private stableSeconds = 0;
+  private lastOcrText: string | undefined;
 
   constructor() {
     this.video = document.createElement("video");
@@ -76,26 +89,53 @@ export class ScreenCaptureService {
       return;
     }
 
-    const source = await window.studyApi.getDesktopSource();
-    if (!source) {
-      throw new Error("No desktop source available");
+    let stream: MediaStream | null = null;
+    let lastError: unknown;
+
+    try {
+      const source = await window.studyApi.getDesktopSource();
+      if (source) {
+        const constraints = {
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: "desktop",
+              chromeMediaSourceId: source.id,
+              minWidth: 1280,
+              maxWidth: 2560,
+              minHeight: 720,
+              maxHeight: 1600
+            }
+          }
+        } as any;
+
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+      }
+    } catch (error) {
+      lastError = error;
     }
 
-    const constraints = {
-      audio: false,
-      video: {
-        mandatory: {
-          chromeMediaSource: "desktop",
-          chromeMediaSourceId: source.id,
-          minWidth: 1280,
-          maxWidth: 2560,
-          minHeight: 720,
-          maxHeight: 1600
-        }
+    if (!stream) {
+      try {
+        // Fallback path with browser-level picker prompt.
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            frameRate: { ideal: 5, max: 10 }
+          },
+          audio: false
+        });
+      } catch (error) {
+        lastError = error;
       }
-    } as any;
+    }
 
-    this.stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (!stream) {
+      throw new Error(
+        `Unable to start screen capture. Grant screen recording permission. ${String(lastError ?? "")}`
+      );
+    }
+
+    this.stream = stream;
     this.video.srcObject = this.stream;
     await this.video.play();
   }
@@ -108,6 +148,7 @@ export class ScreenCaptureService {
     this.stream = null;
     this.previousHash = null;
     this.stableSeconds = 0;
+    this.lastOcrText = undefined;
   }
 
   async sample(settings: AppSettings, options: SampleOptions): Promise<ScreenMetrics> {
@@ -147,21 +188,70 @@ export class ScreenCaptureService {
 
     let contextText: string | undefined;
     if (pageChanged || options.forceContextExtraction) {
-      contextText = await this.contextExtractor.extract(this.canvas);
-      if (!contextText) {
-        contextText = `window:${document.title || "unknown"} | pageChanged:${String(pageChanged)}`;
-      }
+      contextText = `window:${document.title || "unknown"} | pageChanged:${String(pageChanged)}`;
     }
 
     const screenshotDataUrl = options.includeScreenshot
       ? this.canvas.toDataURL("image/jpeg", 0.72)
       : undefined;
 
+    let gazePixelX: number | undefined;
+    let gazePixelY: number | undefined;
+    let gazeScreenX: number | undefined;
+    let gazeScreenY: number | undefined;
+    let gazeCropDataUrl: string | undefined;
+    let ocrText: string | undefined;
+    let ocrStatus: ScreenMetrics["ocrStatus"];
+    let ocrError: string | undefined;
+
+    if (options.gazePoint) {
+      gazeScreenX = clamp01(options.gazePoint.x + SCREEN_GAZE_X_BIAS);
+      gazeScreenY = clamp01(options.gazePoint.y + SCREEN_GAZE_Y_BIAS);
+      gazePixelX = Math.round(gazeScreenX * (this.canvas.width - 1));
+      gazePixelY = Math.round(gazeScreenY * (this.canvas.height - 1));
+
+      if (options.includeGazeCrop) {
+        const cropWidth = Math.min(GAZE_CROP_WIDTH, this.canvas.width);
+        const cropHeight = Math.min(GAZE_CROP_HEIGHT, this.canvas.height);
+        const startX = Math.max(0, Math.min(this.canvas.width - cropWidth, gazePixelX - Math.floor(cropWidth / 2)));
+        const startY = Math.max(0, Math.min(this.canvas.height - cropHeight, gazePixelY - Math.floor(cropHeight / 2)));
+        const cropCanvas = document.createElement("canvas");
+        cropCanvas.width = cropWidth;
+        cropCanvas.height = cropHeight;
+        const cropCtx = cropCanvas.getContext("2d");
+        if (cropCtx) {
+          cropCtx.drawImage(this.canvas, startX, startY, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+          gazeCropDataUrl = cropCanvas.toDataURL("image/jpeg", 0.8);
+
+          const ocrResult = await this.ocrExtractor.extract(cropCanvas);
+          ocrStatus = ocrResult.status;
+          ocrError = ocrResult.error;
+          if (ocrResult.text) {
+            this.lastOcrText = ocrResult.text;
+          }
+          ocrText = this.lastOcrText;
+        }
+      }
+    }
+
+    if (ocrText) {
+      contextText = contextText ? `${ocrText} | ${contextText}` : ocrText;
+    }
+
     return {
       screenHash: hash,
       changeScore,
       screenStableSeconds: this.stableSeconds,
       screenshotDataUrl,
+      gazeCropDataUrl,
+      ocrText,
+      ocrStatus,
+      ocrError,
+      gazePixelX,
+      gazePixelY,
+      gazeScreenX,
+      gazeScreenY,
+      gazeConfidence: options.gazePoint?.confidence,
       windowTitle: document.title,
       contextText,
       pageChanged

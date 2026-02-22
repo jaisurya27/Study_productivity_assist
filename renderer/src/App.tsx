@@ -44,13 +44,12 @@ export default function App() {
   const [report, setReport] = useState<ReportData | null>(null);
   const [assistOpen, setAssistOpen] = useState(false);
   const [assistSuggestion, setAssistSuggestion] = useState<AssistSuggestion | null>(null);
-  const [nudgeMessage, setNudgeMessage] = useState<string | null>(null);
-  const [nudgeSnoozeUntil, setNudgeSnoozeUntil] = useState(0);
+  const [focusPromptMessage, setFocusPromptMessage] = useState<string | null>(null);
+  const webcamPreviewRef = useRef<HTMLVideoElement | null>(null);
 
   const statusRef = useRef(status);
   const settingsRef = useRef(settings);
   const lastMetricsRef = useRef<MetricsEvent | null>(null);
-  const nudgeSnoozeRef = useRef(0);
 
   const captureEngineRef = useRef<CaptureEngine | null>(null);
 
@@ -74,14 +73,33 @@ export default function App() {
   }, [lastMetrics]);
 
   useEffect(() => {
-    nudgeSnoozeRef.current = nudgeSnoozeUntil;
-  }, [nudgeSnoozeUntil]);
-
-  useEffect(() => {
     const onHashChange = () => setView(parseHashView());
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  useEffect(() => {
+    const attachPreview = () => {
+      const video = webcamPreviewRef.current;
+      if (!video) {
+        return;
+      }
+
+      const stream = captureEngineRef.current?.getWebcamPreviewStream() ?? null;
+      if (stream && video.srcObject !== stream) {
+        video.srcObject = stream;
+        void video.play().catch(() => undefined);
+      }
+
+      if (!stream && video.srcObject) {
+        video.srcObject = null;
+      }
+    };
+
+    attachPreview();
+    const id = window.setInterval(attachPreview, 500);
+    return () => window.clearInterval(id);
+  }, [status.running, settings.enableWebcam]);
 
   useEffect(() => {
     window.location.hash = `/${view}`;
@@ -114,6 +132,37 @@ export default function App() {
       contextText: lastMetricsRef.current?.screen.contextText
     });
     setAssistSuggestion(suggestion);
+  }, []);
+
+  const playNudgeTone = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) {
+        return;
+      }
+
+      const context = new AudioCtx();
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+
+      oscillator.type = "sine";
+      oscillator.frequency.value = 920;
+      gain.gain.value = 0.0001;
+
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+
+      const now = context.currentTime;
+      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      oscillator.start(now);
+      oscillator.stop(now + 0.26);
+      window.setTimeout(() => {
+        void context.close();
+      }, 320);
+    } catch {
+      // Ignore audio failures and rely on native notification/beep.
+    }
   }, []);
 
   useEffect(() => {
@@ -160,12 +209,13 @@ export default function App() {
       }
 
       if (action.type === "show_nudge") {
-        if (Date.now() < nudgeSnoozeRef.current) {
-          return;
+        const payload = (action.payload ?? {}) as Record<string, unknown>;
+        if (payload.captureWebcamSnapshot === true) {
+          captureEngineRef.current?.requestWebcamSnapshotCapture();
         }
 
-        const payload = (action.payload ?? {}) as Record<string, unknown>;
-        setNudgeMessage((payload.message as string) ?? "Back on track?");
+        playNudgeTone();
+        setFocusPromptMessage((payload.message as string) ?? "Focus");
       }
 
       if (action.type === "show_assist_popup") {
@@ -195,7 +245,7 @@ export default function App() {
       unsubscribeSettings();
       unsubscribeDashboard();
     };
-  }, [refreshAssist]);
+  }, [playNudgeTone, refreshAssist]);
 
   const startSession = async () => {
     const nextStatus = await window.studyApi.startSession();
@@ -258,6 +308,11 @@ export default function App() {
     await window.studyApi.openExternal(`https://www.google.com/search?tbm=isch&q=${query}`);
   };
 
+  const acknowledgeFocus = async () => {
+    setFocusPromptMessage(null);
+    await window.studyApi.acknowledgeFocus();
+  };
+
   const recordingActive = useMemo(() => {
     return (
       status.running &&
@@ -310,12 +365,47 @@ export default function App() {
               Face present: {String(lastMetrics?.webcam.facePresent ?? false)} · yaw: {lastMetrics?.webcam.headYaw.toFixed(1) ?? "0.0"} · pitch: {lastMetrics?.webcam.headPitch.toFixed(1) ?? "0.0"}
             </p>
             <p>
+              Gaze screen coords:{" "}
+              {typeof lastMetrics?.screen.gazePixelX === "number" &&
+              typeof lastMetrics?.screen.gazePixelY === "number"
+                ? `${lastMetrics.screen.gazePixelX}, ${lastMetrics.screen.gazePixelY}`
+                : typeof lastMetrics?.webcam.gazeScreenX === "number" &&
+                    typeof lastMetrics?.webcam.gazeScreenY === "number"
+                  ? `norm ${lastMetrics.webcam.gazeScreenX.toFixed(3)}, ${lastMetrics.webcam.gazeScreenY.toFixed(3)}`
+                  : "(unavailable)"}
+            </p>
+            <p>
               Speech active: {String(lastMetrics?.mic.speechActive ?? false)} · speech seconds: {lastMetrics?.mic.speechSeconds.toFixed(1) ?? "0.0"}
             </p>
             <p>
               Singing-like: {String(lastMetrics?.mic.singingLike ?? false)}
             </p>
+            <p>Latest OCR text: {lastMetrics?.screen.ocrText ?? "(none)"}</p>
+            <p>
+              OCR status: {lastMetrics?.screen.ocrStatus ?? "(unknown)"}
+              {lastMetrics?.screen.ocrError ? ` · ${lastMetrics.screen.ocrError}` : ""}
+            </p>
             <p>Latest context text: {lastMetrics?.screen.contextText ?? "(none)"}</p>
+          </section>
+
+          <section className="panel webcam-panel">
+            <h3>Webcam Tracker</h3>
+            <div className="webcam-stage">
+              <video ref={webcamPreviewRef} className="webcam-preview" autoPlay muted playsInline />
+              {settings.enableWebcam && status.running ? (
+                <span
+                  className="iris-dot"
+                  style={{
+                    left: `${Math.max(0, Math.min(1, lastMetrics?.webcam.irisCenterX ?? 0.5)) * 100}%`,
+                    top: `${Math.max(0, Math.min(1, lastMetrics?.webcam.irisCenterY ?? 0.5)) * 100}%`
+                  }}
+                />
+              ) : null}
+            </div>
+            <p className="small-note">
+              Source: {lastMetrics?.webcam.gazeModelSource ?? "none"} · gaze away:{" "}
+              {String(lastMetrics?.webcam.gazeAway ?? false)}
+            </p>
           </section>
 
           <section className="panel">
@@ -363,23 +453,17 @@ export default function App() {
         </aside>
       ) : null}
 
-      {nudgeMessage ? (
-        <aside className="nudge-toast">
-          <p>{nudgeMessage}</p>
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                setNudgeSnoozeUntil(Date.now() + 60_000);
-                setNudgeMessage(null);
-              }}
-            >
-              Snooze 60s
-            </button>
-            <button type="button" onClick={() => setNudgeMessage(null)}>
-              Dismiss
-            </button>
-          </div>
+      {focusPromptMessage ? (
+        <aside className="focus-prompt-overlay">
+          <section className="focus-prompt-card">
+            <h3>{focusPromptMessage}</h3>
+            <p>Bring your head back toward the screen, then press Okay.</p>
+            <div className="focus-prompt-actions">
+              <button type="button" className="primary" onClick={acknowledgeFocus}>
+                Okay
+              </button>
+            </div>
+          </section>
         </aside>
       ) : null}
 
