@@ -16,16 +16,17 @@ export const IPC_CHANNELS = {
   GENERATE_ASSIST: "assist:generate",
   GET_HISTORY: "history:get",
   OPEN_EXTERNAL: "shell:open-external",
+  RESOLVE_LOCAL_IMAGE: "media:resolve-local-image",
   OPEN_SETTINGS: "ui:open-settings",
   OPEN_DASHBOARD: "ui:open-dashboard"
 } as const;
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  enableScreenCapture: true,
+  enableScreenCapture: false,
   enableWebcam: true,
   enableMic: true,
   enableNudges: true,
-  saveScreenshotsOnTriggers: true,
+  saveScreenshotsOnTriggers: false,
   recordAudioClipsOnStuck: false,
   enableFocusWidget: false,
   enableDemoMode: false,

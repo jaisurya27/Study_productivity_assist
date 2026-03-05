@@ -187,6 +187,13 @@ export interface TopStuckContext {
   screenshotPathOptional?: string;
 }
 
+export interface ReportCapturedImage {
+  eventId: number;
+  ts: number;
+  imagePath: string;
+  source: "webcam_distracted" | "trigger_screenshot";
+}
+
 export interface ReportData {
   sessionId: number;
   startedAt: number;
@@ -194,6 +201,7 @@ export interface ReportData {
   distractedSegments: SegmentRecord[];
   stuckSegments: SegmentRecord[];
   topStuckContexts: TopStuckContext[];
+  capturedImages: ReportCapturedImage[];
   flashcards: FlashcardRecord[];
 }
 
@@ -226,6 +234,7 @@ export interface StudyApi {
   createFlashcard: (input: FlashcardInput) => Promise<number>;
   generateAssist: (request: AssistRequest) => Promise<AssistSuggestion>;
   openExternal: (url: string) => Promise<boolean>;
+  resolveLocalImage: (filePath: string) => Promise<string | null>;
   onAction: (listener: (action: MainAction) => void) => () => void;
   onOpenSettings: (listener: () => void) => () => void;
   onOpenDashboard: (listener: () => void) => () => void;

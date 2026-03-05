@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from "react";
 import type { ReportData, SegmentRecord } from "@shared/types";
 
 interface ReportViewProps {
@@ -14,6 +15,61 @@ const durationLabel = (segment: SegmentRecord): string => {
 };
 
 export const ReportView = ({ report }: ReportViewProps) => {
+  const [resolvedImages, setResolvedImages] = useState<Record<string, string>>({});
+
+  const requestedPaths = useMemo(() => {
+    if (!report) {
+      return [] as string[];
+    }
+
+    const paths = new Set<string>();
+    for (const context of report.topStuckContexts) {
+      if (context.screenshotPathOptional) {
+        paths.add(context.screenshotPathOptional);
+      }
+    }
+    for (const item of report.capturedImages) {
+      paths.add(item.imagePath);
+    }
+
+    return [...paths];
+  }, [report]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadImages = async () => {
+      if (requestedPaths.length === 0) {
+        setResolvedImages({});
+        return;
+      }
+
+      const entries = await Promise.all(
+        requestedPaths.map(async (filePath) => {
+          const src = await window.studyApi.resolveLocalImage(filePath);
+          return [filePath, src] as const;
+        })
+      );
+
+      if (cancelled) {
+        return;
+      }
+
+      const next: Record<string, string> = {};
+      for (const [filePath, src] of entries) {
+        if (src) {
+          next[filePath] = src;
+        }
+      }
+      setResolvedImages(next);
+    };
+
+    void loadImages();
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedPaths]);
+
   if (!report) {
     return (
       <section className="panel">
@@ -27,7 +83,8 @@ export const ReportView = ({ report }: ReportViewProps) => {
     <section className="panel report-grid">
       <h3>After-session report</h3>
       <p>
-        Session #{report.sessionId} · {new Date(report.startedAt).toLocaleString()} to {new Date(report.endedAt).toLocaleString()}
+        Session #{report.sessionId} · {new Date(report.startedAt).toLocaleString()} to{" "}
+        {new Date(report.endedAt).toLocaleString()}
       </p>
 
       <div className="report-columns">
@@ -36,12 +93,14 @@ export const ReportView = ({ report }: ReportViewProps) => {
           <ul className="timeline-list">
             {report.distractedSegments.map((segment) => (
               <li key={`d-${segment.id ?? segment.startTs}`}>
-                DISTRACTED · {formatTs(segment.startTs)} - {formatTs(segment.endTs)} ({durationLabel(segment)})
+                DISTRACTED · {formatTs(segment.startTs)} - {formatTs(segment.endTs)} (
+                {durationLabel(segment)})
               </li>
             ))}
             {report.stuckSegments.map((segment) => (
               <li key={`s-${segment.id ?? segment.startTs}`}>
-                STUCK · {formatTs(segment.startTs)} - {formatTs(segment.endTs)} ({durationLabel(segment)})
+                STUCK · {formatTs(segment.startTs)} - {formatTs(segment.endTs)} (
+                {durationLabel(segment)})
               </li>
             ))}
           </ul>
@@ -57,14 +116,51 @@ export const ReportView = ({ report }: ReportViewProps) => {
                 </p>
                 <p>{context.contextText || "No OCR text captured"}</p>
                 {context.screenshotPathOptional ? (
-                  <img
-                    className="thumbnail"
-                    src={`file://${context.screenshotPathOptional}`}
-                    alt="stuck context screenshot"
-                  />
+                  resolvedImages[context.screenshotPathOptional] ? (
+                    <img
+                      className="thumbnail"
+                      src={resolvedImages[context.screenshotPathOptional]}
+                      alt="stuck context screenshot"
+                    />
+                  ) : (
+                    <p className="small-note">Image unavailable</p>
+                  )
                 ) : null}
               </li>
             ))}
+          </ul>
+
+          <h4>Captured Images</h4>
+          <ul className="context-list">
+            {report.capturedImages.length === 0 ? (
+              <li>
+                <p>No captured images in this session.</p>
+              </li>
+            ) : (
+              report.capturedImages.map((item) => (
+                <li key={`${item.eventId}-${item.imagePath}`}>
+                  <p>
+                    <strong>{formatTs(item.ts)}</strong> ·{" "}
+                    {item.source === "webcam_distracted"
+                      ? "Webcam distracted snapshot"
+                      : "Trigger screenshot"}
+                  </p>
+                  {resolvedImages[item.imagePath] ? (
+                    <img
+                      className="thumbnail"
+                      src={resolvedImages[item.imagePath]}
+                      alt={
+                        item.source === "webcam_distracted"
+                          ? "webcam distracted capture"
+                          : "trigger capture"
+                      }
+                    />
+                  ) : (
+                    <p className="small-note">Image unavailable</p>
+                  )}
+                </li>
+              ))
+            )}
           </ul>
         </article>
       </div>

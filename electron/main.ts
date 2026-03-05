@@ -1,8 +1,8 @@
+import fs from "node:fs";
 import path from "node:path";
 import {
   app,
   BrowserWindow,
-  desktopCapturer,
   ipcMain,
   Menu,
   nativeImage,
@@ -292,34 +292,37 @@ const registerIpc = () => {
   });
 
   ipcMain.handle(IPC_CHANNELS.GET_DESKTOP_SOURCE, async () => {
-    try {
-      const sources = await desktopCapturer.getSources({
-        types: ["screen"],
-        thumbnailSize: { width: 0, height: 0 },
-        fetchWindowIcons: false
-      });
-
-      const first = sources[0];
-      if (!first) {
-        return null;
-      }
-
-      return {
-        id: first.id,
-        name: first.name
-      };
-    } catch (error) {
-      console.warn(
-        "desktop:get-source failed. Check OS screen recording permission for Electron.",
-        error
-      );
-      return null;
-    }
+    return null;
   });
 
   ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (_event, url: string) => {
     await shell.openExternal(url);
     return true;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.RESOLVE_LOCAL_IMAGE, async (_event, filePath: string) => {
+    if (typeof filePath !== "string" || filePath.trim().length === 0) {
+      return null;
+    }
+
+    try {
+      const resolvedPath = path.resolve(filePath);
+      const ext = path.extname(resolvedPath).toLowerCase();
+      const mime =
+        ext === ".png"
+          ? "image/png"
+          : ext === ".webp"
+            ? "image/webp"
+            : ext === ".gif"
+              ? "image/gif"
+              : "image/jpeg";
+
+      const payload = await fs.promises.readFile(resolvedPath);
+      return `data:${mime};base64,${payload.toString("base64")}`;
+    } catch (error) {
+      console.warn(`[media] failed to read local image: ${filePath}`, error);
+      return null;
+    }
   });
 
   ipcMain.on(IPC_CHANNELS.METRICS_EVENT, (_event, metrics: MetricsEvent) => {
@@ -342,10 +345,8 @@ const bootstrap = async () => {
   await createMainWindow();
   createTray();
 
-  // In development, open the dashboard immediately so startup is obvious.
-  if (devServerUrl) {
-    await showMainWindow("dashboard");
-  }
+  // Open the dashboard on startup in both dev and production.
+  await showMainWindow("dashboard");
 
   app.on("activate", () => {
     void showMainWindow("dashboard");

@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import type {
   AppSettings,
@@ -32,7 +31,6 @@ export class SessionController {
   private lastNudgeTs = 0;
   private lastAssistTs = 0;
   private manualAssistRequested = false;
-  private loggedGazeCropFolder = false;
   private loggedCaptureFolders = new Set<string>();
   private lastMetrics: MetricsEvent | null = null;
   private loggedOcrFilePath = false;
@@ -67,7 +65,6 @@ export class SessionController {
     this.currentSegmentType = "FOCUSED";
     this.currentSegmentStartTs = startTs;
     this.manualAssistRequested = false;
-    this.loggedGazeCropFolder = false;
     this.loggedCaptureFolders.clear();
     this.lastMetrics = null;
     this.lastNudgeTs = 0;
@@ -236,22 +233,6 @@ export class SessionController {
       triggeredActionTypes.push(assistAction.type);
     }
 
-    let screenshotPathOptional: string | undefined;
-    const shouldSaveTriggerScreenshot =
-      settings.saveScreenshotsOnTriggers &&
-      triggeredActionTypes.includes("show_assist_popup") &&
-      Boolean(metrics.screen.screenshotDataUrl);
-    if (
-      shouldSaveTriggerScreenshot &&
-      metrics.screen.screenshotDataUrl
-    ) {
-      screenshotPathOptional = this.saveDataUrl(
-        metrics.screen.screenshotDataUrl,
-        "screenshots",
-        `${metrics.ts}-${transition.state.toLowerCase()}`
-      );
-    }
-
     let audioClipPath: string | undefined;
     if (
       settings.recordAudioClipsOnStuck &&
@@ -282,23 +263,13 @@ export class SessionController {
       );
     }
 
-    let gazeCropTempPath: string | undefined;
-    if (metrics.screen.gazeCropDataUrl) {
-      gazeCropTempPath = this.saveTempDataUrl(
-        metrics.screen.gazeCropDataUrl,
-        "gaze-crops",
-        `${metrics.ts}-gaze-crop`
-      );
-    }
-
     const uiActionJson =
-      triggeredActionTypes.length > 0 || audioClipPath || gazeCropTempPath || webcamDistractedPath
+      triggeredActionTypes.length > 0 || audioClipPath || webcamDistractedPath
         ? JSON.stringify({
             actions: triggeredActionTypes,
             reasons: transition.reasons,
             audioClipPath,
             webcamDistractedPath,
-            gazeCropTempPath,
             gazePixelX: metrics.screen.gazePixelX,
             gazePixelY: metrics.screen.gazePixelY,
             gazeScreenX: metrics.screen.gazeScreenX,
@@ -320,7 +291,7 @@ export class SessionController {
       speechActive: metrics.mic.speechActive,
       speechSeconds: metrics.mic.speechSeconds,
       contextText: metrics.screen.contextText,
-      screenshotPathOptional,
+      screenshotPathOptional: undefined,
       uiActionJson
     });
 
@@ -492,45 +463,6 @@ export class SessionController {
     }
     if (subDir === "webcam-distracted") {
       console.log(`[captures] saved distracted webcam image ${fullPath}`);
-    }
-
-    return fullPath;
-  }
-
-  private saveTempDataUrl(dataUrl: string, subDir: string, baseName: string): string | undefined {
-    const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-    if (!match || !this.activeSessionId) {
-      return undefined;
-    }
-
-    const mime = match[1];
-    const payload = match[2];
-    const ext = mime.includes("png")
-      ? "png"
-      : mime.includes("jpeg") || mime.includes("jpg")
-        ? "jpg"
-        : mime.includes("webm")
-          ? "webm"
-          : "bin";
-
-    const folder = path.join(
-      os.tmpdir(),
-      "productive-study-tool-dev",
-      `session-${this.activeSessionId}`,
-      subDir
-    );
-    fs.mkdirSync(folder, { recursive: true });
-
-    if (!this.loggedGazeCropFolder && subDir === "gaze-crops") {
-      this.loggedGazeCropFolder = true;
-      console.log(`[gaze-crops] writing development crops to ${folder}`);
-    }
-
-    const filename = `${baseName}.${ext}`;
-    const fullPath = path.join(folder, filename);
-    fs.writeFileSync(fullPath, Buffer.from(payload, "base64"));
-    if (subDir === "gaze-crops") {
-      console.log(`[gaze-crops] saved ${fullPath}`);
     }
 
     return fullPath;

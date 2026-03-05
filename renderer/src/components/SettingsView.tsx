@@ -39,15 +39,6 @@ export const SettingsView = ({ settings, onSave }: SettingsViewProps) => {
         <label>
           <input
             type="checkbox"
-            checked={draft.enableScreenCapture}
-            onChange={(event) => update("enableScreenCapture", event.target.checked)}
-          />
-          Enable screen capture
-        </label>
-
-        <label>
-          <input
-            type="checkbox"
             checked={draft.enableWebcam}
             onChange={(event) => update("enableWebcam", event.target.checked)}
           />
@@ -70,15 +61,6 @@ export const SettingsView = ({ settings, onSave }: SettingsViewProps) => {
             onChange={(event) => update("enableNudges", event.target.checked)}
           />
           Enable nudges
-        </label>
-
-        <label>
-          <input
-            type="checkbox"
-            checked={draft.saveScreenshotsOnTriggers}
-            onChange={(event) => update("saveScreenshotsOnTriggers", event.target.checked)}
-          />
-          Save screenshots on triggers
         </label>
 
         <label>

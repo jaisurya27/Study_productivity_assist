@@ -5,6 +5,7 @@ import type {
   FlashcardInput,
   FlashcardRecord,
   PersistedEvent,
+  ReportCapturedImage,
   ReportData,
   SegmentRecord,
   SessionRecord,
@@ -287,6 +288,49 @@ export class StudyDatabase {
         screenshotPathOptional: event.screenshotPathOptional
       }));
 
+    const capturedImages: ReportCapturedImage[] = [];
+    const seenPaths = new Set<string>();
+
+    for (let index = summary.events.length - 1; index >= 0; index -= 1) {
+      const event = summary.events[index];
+      const eventId = event.id ?? -1;
+
+      if (event.screenshotPathOptional && !seenPaths.has(event.screenshotPathOptional)) {
+        seenPaths.add(event.screenshotPathOptional);
+        capturedImages.push({
+          eventId,
+          ts: event.ts,
+          imagePath: event.screenshotPathOptional,
+          source: "trigger_screenshot"
+        });
+      }
+
+      if (!event.uiActionJson) {
+        continue;
+      }
+
+      try {
+        const payload = JSON.parse(event.uiActionJson) as {
+          webcamDistractedPath?: unknown;
+        };
+        const webcamPath =
+          typeof payload.webcamDistractedPath === "string"
+            ? payload.webcamDistractedPath
+            : undefined;
+        if (webcamPath && !seenPaths.has(webcamPath)) {
+          seenPaths.add(webcamPath);
+          capturedImages.push({
+            eventId,
+            ts: event.ts,
+            imagePath: webcamPath,
+            source: "webcam_distracted"
+          });
+        }
+      } catch {
+        // Ignore malformed JSON in legacy rows.
+      }
+    }
+
     return {
       sessionId,
       startedAt: summary.session.startTs,
@@ -294,6 +338,7 @@ export class StudyDatabase {
       distractedSegments,
       stuckSegments,
       topStuckContexts,
+      capturedImages: capturedImages.slice(0, 12),
       flashcards: summary.flashcards
     };
   }

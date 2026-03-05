@@ -2,7 +2,6 @@ import { FIXED_ATTENTION_THRESHOLDS } from "@shared/constants";
 import type { AppSettings, FocusState, MetricsEvent, MicMetrics, ScreenMetrics, WebcamMetrics } from "@shared/types";
 import { AttentionAnalyzer } from "./attentionAnalyzer";
 import { MicAnalyzer } from "./micAnalyzer";
-import { ScreenCaptureService } from "./screenCapture";
 
 const DEFAULT_SCREEN: ScreenMetrics = {
   screenHash: "screen-disabled",
@@ -29,7 +28,6 @@ const DEFAULT_MIC: MicMetrics = {
 };
 
 export class CaptureEngine {
-  private screenCapture = new ScreenCaptureService();
   private attention = new AttentionAnalyzer();
   private mic = new MicAnalyzer();
   private settings: AppSettings | null = null;
@@ -82,7 +80,6 @@ export class CaptureEngine {
       this.timerId = null;
     }
 
-    this.screenCapture.stop();
     this.attention.stop();
     this.mic.stop();
 
@@ -113,7 +110,6 @@ export class CaptureEngine {
       this.timerId = null;
     }
 
-    this.screenCapture.stop();
     this.attention.stop();
     this.mic.stop();
     this.screenReady = false;
@@ -153,15 +149,7 @@ export class CaptureEngine {
     if (settings.enableDemoMode) {
       return;
     }
-
-    if (settings.enableScreenCapture) {
-      try {
-        await this.screenCapture.start();
-        this.screenReady = true;
-      } catch {
-        this.screenReady = false;
-      }
-    }
+    this.screenReady = false;
 
     if (settings.enableWebcam) {
       try {
@@ -243,33 +231,7 @@ export class CaptureEngine {
       }
     }
 
-    let screen: ScreenMetrics = DEFAULT_SCREEN;
-    if (this.settings.enableScreenCapture && this.screenReady) {
-      const gazePointForCrop =
-        typeof webcam.gazeScreenX === "number" && typeof webcam.gazeScreenY === "number"
-          ? {
-              x: webcam.gazeScreenX,
-              y: webcam.gazeScreenY,
-              confidence: webcam.gazeConfidence
-            }
-          : {
-              x: 0.5,
-              y: 0.5,
-              confidence: 0
-            };
-
-      try {
-        screen = await this.screenCapture.sample(this.settings, {
-          includeScreenshot: this.settings.saveScreenshotsOnTriggers,
-          forceContextExtraction: this.currentState === "STUCK" || this.manualHelpRequested,
-          gazePoint: gazePointForCrop,
-          includeGazeCrop: true
-        });
-      } catch {
-        this.screenReady = false;
-        screen = DEFAULT_SCREEN;
-      }
-    }
+    const screen: ScreenMetrics = DEFAULT_SCREEN;
 
     let mic: MicMetrics = DEFAULT_MIC;
     if (this.settings.enableMic && this.micReady) {
@@ -291,37 +253,8 @@ export class CaptureEngine {
     };
 
     console.log(
-      `[screen] ts=${new Date(ts).toISOString()} hash=${metrics.screen.screenHash} change=${metrics.screen.changeScore.toFixed(3)} stable=${metrics.screen.screenStableSeconds.toFixed(1)}s`
+      `[screen] ts=${new Date(ts).toISOString()} hash=${metrics.screen.screenHash} (capture disabled)`
     );
-
-    if (
-      typeof metrics.screen.gazePixelX === "number" &&
-      typeof metrics.screen.gazePixelY === "number"
-    ) {
-      console.log(
-        `[gaze] ts=${new Date(ts).toISOString()} source=${metrics.webcam.gazeModelSource ?? "none"} screen=(${metrics.screen.gazePixelX},${metrics.screen.gazePixelY}) norm=(${(metrics.screen.gazeScreenX ?? 0).toFixed(3)},${(metrics.screen.gazeScreenY ?? 0).toFixed(3)}) iris=(${(metrics.webcam.irisCenterX ?? -1).toFixed(3)},${(metrics.webcam.irisCenterY ?? -1).toFixed(3)}) conf=${(metrics.screen.gazeConfidence ?? 0).toFixed(2)}`
-      );
-    } else if (
-      typeof metrics.webcam.gazeScreenX === "number" &&
-      typeof metrics.webcam.gazeScreenY === "number"
-    ) {
-      console.log(
-        `[gaze] ts=${new Date(ts).toISOString()} source=${metrics.webcam.gazeModelSource ?? "none"} webcam-norm=(${metrics.webcam.gazeScreenX.toFixed(3)},${metrics.webcam.gazeScreenY.toFixed(3)}) iris=(${(metrics.webcam.irisCenterX ?? -1).toFixed(3)},${(metrics.webcam.irisCenterY ?? -1).toFixed(3)}) conf=${(metrics.webcam.gazeConfidence ?? 0).toFixed(2)} screen-capture-unavailable`
-      );
-    } else {
-      console.log(`[gaze] ts=${new Date(ts).toISOString()} unavailable`);
-    }
-
-    if (metrics.screen.ocrText) {
-      console.log(
-        `[ocr] ts=${new Date(ts).toISOString()} text="${metrics.screen.ocrText.slice(0, 140)}"`
-      );
-    } else if (metrics.screen.ocrStatus && metrics.screen.ocrStatus !== "ready") {
-      const suffix = metrics.screen.ocrError ? ` error=${metrics.screen.ocrError}` : "";
-      console.log(
-        `[ocr] ts=${new Date(ts).toISOString()} status=${metrics.screen.ocrStatus}${suffix}`
-      );
-    }
 
     this.onMetrics(metrics);
     this.manualHelpRequested = false;

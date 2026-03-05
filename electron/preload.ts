@@ -19,6 +19,7 @@ const api: StudyApi = {
   createFlashcard: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATE_FLASHCARD, input),
   generateAssist: (request) => ipcRenderer.invoke(IPC_CHANNELS.GENERATE_ASSIST, request),
   openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.OPEN_EXTERNAL, url),
+  resolveLocalImage: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.RESOLVE_LOCAL_IMAGE, filePath),
   onAction: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, action: MainAction) => listener(action);
     ipcRenderer.on(IPC_CHANNELS.ACTION, handler);
