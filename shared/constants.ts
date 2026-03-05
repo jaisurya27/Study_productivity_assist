@@ -57,4 +57,4 @@ export const FIXED_ATTENTION_THRESHOLDS = {
   webcamSnapshotLeadSeconds: 2
 } as const;
 
-export const APP_NAME = "Productive Assisted Study Tool";
+export const APP_NAME = "Lock-In";

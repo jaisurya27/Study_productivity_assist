@@ -324,7 +324,7 @@ export default function App() {
     <main className="app-shell">
       <header className="topbar">
         <div>
-          <h1>Productive Assisted Study Tool</h1>
+          <h1>Lock-In</h1>
           <p>Local-only orchestration · no remote backend</p>
         </div>
         <div className="topbar-controls">

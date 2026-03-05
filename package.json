@@ -1,5 +1,5 @@
 {
-  "name": "productive-assisted-study-tool",
+  "name": "lock-in",
   "version": "0.1.0",
   "private": true,
   "description": "Cross-platform Electron app for adaptive focus/study assistance",
@@ -44,8 +44,8 @@
     "wait-on": "^8.0.3"
   },
   "build": {
-    "appId": "com.jaisu.productiveassist",
-    "productName": "Productive Assisted Study Tool",
+    "appId": "com.jaisu.lockin",
+    "productName": "Lock-In",
     "files": [
       "dist-electron/**/*",
       "dist-renderer/**/*",

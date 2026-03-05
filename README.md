@@ -1,4 +1,4 @@
-# Productive Assisted Study Tool
+# Lock-In
 
 Cross-platform Electron + React + TypeScript desktop app that runs locally (no remote backend) and orchestrates:
 - Screen context sampling (every 2s)
